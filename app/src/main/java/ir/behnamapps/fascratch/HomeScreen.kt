@@ -104,16 +104,16 @@ private class BlockShape(private val hat: Boolean = false, private val radius: D
                 lineTo(w - r, top)
             } else {
                 moveTo(0f, r)
-                quadraticBezierTo(0f, 0f, r, 0f)
+                quadraticTo(0f, 0f, r, 0f)
                 lineTo(nx, 0f); lineTo(nx + d, d); lineTo(nx + nw - d, d); lineTo(nx + nw, 0f)
                 lineTo(w - r, 0f)
             }
-            quadraticBezierTo(w, top, w, top + r)
+            quadraticTo(w, top, w, top + r)
             lineTo(w, bottom - r)
-            quadraticBezierTo(w, bottom, w - r, bottom)
+            quadraticTo(w, bottom, w - r, bottom)
             lineTo(nx + nw, bottom); lineTo(nx + nw - d, h); lineTo(nx + d, h); lineTo(nx, bottom)
             lineTo(r, bottom)
-            quadraticBezierTo(0f, bottom, 0f, bottom - r)
+            quadraticTo(0f, bottom, 0f, bottom - r)
             close()
         }
         return Outline.Generic(p)
@@ -188,6 +188,12 @@ private fun HomeControlsPreview() = HomePreviewSurface {
             glowAlpha = .8f, compact = false, modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+@Preview(name = "Store block", group = "Home / Sections", widthDp = 140, heightDp = 100)
+@Composable
+private fun HomeStoreBlockPreview() = HomePreviewSurface {
+    StoreBlockButton(onClick = {}, compact = false)
 }
 
 @Preview(name = "Other apps", group = "Home / Sections", widthDp = 460, heightDp = 140)
@@ -389,14 +395,13 @@ fun HomeScreen(
                 /* ---------- فوتر ---------- */
                 HomeFollowFooter(
                     onClick = onFollow,
-                    onStore = { showContentStore = true },
                     compact = compactHeight,
                     horizontalPadding = horizontalPadding,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                        .absolutePadding(left = 136.dp)
+                        .absolutePadding(left = 192.dp)
                         .padding(bottom = verticalPadding)
                 )
                 ir.behnamapps.fascratch.inbox.HomeInboxButton(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft)
@@ -405,6 +410,14 @@ fun HomeScreen(
                 ir.behnamapps.fascratch.tour.HomeTourButton(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left + WindowInsetsSides.Bottom))
                     .absolutePadding(left = horizontalPadding + 56.dp,bottom = verticalPadding))
+                StoreBlockButton(
+                    onClick = { showContentStore = true },
+                    compact = compactHeight,
+                    modifier = Modifier
+                        .align(androidx.compose.ui.AbsoluteAlignment.BottomLeft)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left + WindowInsetsSides.Bottom))
+                        .absolutePadding(left = horizontalPadding + 112.dp, bottom = verticalPadding)
+                )
             }
         }
     }
@@ -687,7 +700,124 @@ private fun GlassTile(
         )
     }
 }
+/** بلاک فروشگاه محتوا: متن + آیکون دانلود با درخشش و هالهٔ ضرباندار برای جلب توجه */
+@Composable
+private fun StoreBlockButton(
+    onClick: () -> Unit,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val scale = pressScale(interaction, .94f)
+    val shape = BlockShape(radius = 10.dp)
 
+    val transition = rememberInfiniteTransition(label = "store-attention")
+
+    // نوار نوری که هر چند ثانیه از روی بلاک رد می‌شود
+    val sweep by transition.animateFloat(
+        initialValue = -.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 2800
+                -.5f at 0
+                1.5f at 900 using FastOutSlowInEasing
+                1.5f at 2800
+            }
+        ),
+        label = "store-sweep"
+    )
+    // هالهٔ ضرباندار دور بلاک
+    val glow by transition.animateFloat(
+        initialValue = .25f,
+        targetValue = .9f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "store-glow"
+    )
+    // حرکت ملایم فلش به سمت پایین
+    val arrowShift by transition.animateFloat(
+        initialValue = -2f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(650, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "store-arrow"
+    )
+
+    Box(
+        modifier = modifier
+            .height(if (compact) 42.dp else 50.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .drawBehind {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                if (outline is Outline.Generic) {
+                    repeat(3) { i ->
+                        drawPath(
+                            path = outline.path,
+                            color = Coral.copy(alpha = glow * (0.30f - i * 0.08f)),
+                            style = Stroke(width = (i + 1) * 4.dp.toPx(), join = StrokeJoin.Round)
+                        )
+                    }
+                }
+            }
+            .scratchBlock(shape, Coral)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        // درخشش بالای بلاک
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = .28f),
+                        .55f to Color.Transparent
+                    )
+                )
+        )
+        // نوار نورِ عبوری
+        Box(
+            Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val cx = size.width * sweep
+                    val band = size.width * .18f
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = .55f),
+                                Color.Transparent
+                            ),
+                            start = Offset(cx - band, 0f),
+                            end = Offset(cx + band, size.height)
+                        )
+                    )
+                }
+        )
+
+        // محتوا: در RTL فرزند اول سمت راست می‌نشیند → متن سمت راستِ آیکون
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "دانلود اسپرایت، پس‌زمینه و صدا",
+                color = Color.White,
+                fontFamily = HomeFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (compact) 11.sp else 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.copy(
+                    shadow = Shadow(Color.Black.copy(alpha = .25f), Offset(0f, 2f), 3f)
+                )
+            )
+            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+            Box(Modifier.graphicsLayer { translationY = arrowShift.dp.toPx() }) {
+                HomeDownloadIcon(compact, Color.White)
+            }
+        }
+    }
+}
 /* ============================================================
  *  کاور اصلی (۱۰۰۰ × ۴۶۰)
  * ============================================================ */
@@ -757,7 +887,6 @@ private fun HomeHeroBanner(
 @Composable
 private fun HomeFollowFooter(
     onClick: () -> Unit,
-    onStore: () -> Unit = {},
     compact: Boolean,
     horizontalPadding: Dp,
     modifier: Modifier
@@ -810,10 +939,6 @@ private fun HomeFollowFooter(
                 overflow = TextOverflow.Ellipsis
             )
 
-            androidx.compose.material3.TextButton(onClick = onStore) {
-                Text("دانلود اسپرایت، پس‌زمینه و صدا", fontFamily = HomeFontFamily, color = Amber,
-                    fontWeight = FontWeight.Bold, fontSize = if (compact) 10.sp else 12.sp, maxLines = 1)
-            }
             Spacer(Modifier.width(12.dp))
 
             Row(
@@ -1101,6 +1226,32 @@ private fun HomeLearnIcon(compact: Boolean, tint: Color) {
             close()
         }
         drawPath(play, tint)
+    }
+}
+
+/** آیکون دانلود: فلش رو به پایین روی سینی */
+@Composable
+private fun HomeDownloadIcon(compact: Boolean, tint: Color) {
+    Canvas(Modifier.size(if (compact) 20.dp else 26.dp)) {
+        val s = size.minDimension
+        val sw = s * .10f
+        // ساقهٔ فلش
+        drawLine(tint, Offset(s * .5f, s * .12f), Offset(s * .5f, s * .60f), sw, StrokeCap.Round)
+        // سر فلش
+        val head = Path().apply {
+            moveTo(s * .28f, s * .42f)
+            lineTo(s * .5f, s * .64f)
+            lineTo(s * .72f, s * .42f)
+        }
+        drawPath(head, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // سینی
+        val tray = Path().apply {
+            moveTo(s * .14f, s * .66f)
+            lineTo(s * .14f, s * .86f)
+            lineTo(s * .86f, s * .86f)
+            lineTo(s * .86f, s * .66f)
+        }
+        drawPath(tray, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 

@@ -12,5 +12,5 @@ internal class CodingIdleWindow(startMs: Long, private val timeoutMs: Long = TIM
 
     fun active(nowMs: Long): Boolean = remainingMs(nowMs) > 0
 
-    companion object { const val TIMEOUT_MS = 3 * 60 * 1000L }
+    companion object { const val TIMEOUT_MS = 2 * 60 * 1000L }
 }

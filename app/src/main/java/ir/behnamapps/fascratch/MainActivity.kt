@@ -166,19 +166,26 @@ val Ink = Color(0xFF17122E)
 class MainActivity : ComponentActivity() {
     internal val appLaunchPolicy by lazy { androidx.lifecycle.ViewModelProvider(this)[ir.behnamapps.fascratch.inappbilling.data.AppLaunchPolicy::class.java] }
 
-    // Main-thread callback only; no Compose state changes or extra WebView listeners
-    // for each touch/move. The coding effect owns and removes this callback.
-    internal var editorInteractionListener: (() -> Unit)? = null
-
-    override fun onUserInteraction() {
-        super.onUserInteraction()
-        editorInteractionListener?.invoke()
-    }
+    // The coding effect filters pointer coordinates and owns these main-thread callbacks.
+    // Generic onUserInteraction must not extend the timer for every repeated tap.
+    internal var editorTouchListener: ((android.view.MotionEvent) -> Unit)? = null
+    internal var editorTypingListener: (() -> Unit)? = null
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (event.actionMasked == android.view.MotionEvent.ACTION_MOVE ||
-            event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN) editorInteractionListener?.invoke()
+        editorTouchListener?.invoke(event)
         return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !event.isCanceled &&
+            (event.isPrintingKey || when (event.keyCode) {
+                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_TAB -> true
+                else -> false
+            })) {
+            editorTypingListener?.invoke()
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -570,6 +577,7 @@ class MainActivity : ComponentActivity() {
     fun updateScratchTextInput(id: String, value: TextFieldValue) {
         val current = scratchTextInputSession ?: return
         if (current.id != id) return
+        if (current.text != value.text) editorTypingListener?.invoke()
         scratchTextInputSession = current.copy(
             text = value.text,
             selectionStart = value.selection.start,

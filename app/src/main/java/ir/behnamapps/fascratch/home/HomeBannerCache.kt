@@ -6,9 +6,13 @@ import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import ir.behnamapps.fascratch.BuildConfig
 import ir.behnamapps.fascratch.inappbilling.domain.CoursePolicy
+import ir.behnamapps.fascratch.inappbilling.learning.LearningIdentity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -21,9 +25,9 @@ internal data class HomeBanner(val id: String, val imageUrl: String, val hash: S
     val videoUrl: String?, val caption: String, val title: String)
 internal data class BannerSelection(val banner: HomeBanner, val bitmap: Bitmap)
 internal data class BannerSnapshot(val initialized: Boolean = false, val banners: List<HomeBanner> = emptyList(),
-    val revision: Long = 0)
+    val revision: Long = 0, val audienceKey: String = "")
 
-/** Bounded public-media cache. No learner identity, billing token, or activity is retained. */
+/** Bounded public-media cache. Only a one-way audience namespace is persisted, never credentials. */
 internal object HomeBannerCache {
     private const val MAX_IMAGE = 10 * 1024 * 1024
     private const val MAX_CACHE = 64L * 1024 * 1024
@@ -33,6 +37,28 @@ internal object HomeBannerCache {
     val snapshots = mutable.asStateFlow()
     private var started = false
     private var lastAttempt = 0L
+    private var lastAttemptKey = ""
+    @Volatile private var activeAudienceKey = ""
+    private class Audience(val key: String, val secret: String)
+
+    private fun audience(context: Context): Audience {
+        val identity = LearningIdentity.get(context)
+        val secret = identity.secret()
+        val profile = identity.profile()
+        val key = HomeBannerAudienceKey.of(secret, BuildConfig.BILLING_PROVIDER, profile?.enabled == true,
+            profile?.courses?.filter { it.purchased && it.enabled && it.accessSource != "gift" }?.map { it.uuid }.orEmpty())
+        return Audience(key, secret)
+    }
+
+    @Synchronized private fun activate(key: String) {
+        if (activeAudienceKey == key) return
+        activeAudienceKey = key
+        mutable.value = BannerSnapshot(true, emptyList(), mutable.value.revision + 1, key)
+    }
+
+    @Synchronized private fun publish(key: String, rows: List<HomeBanner>) {
+        if (activeAudienceKey == key) mutable.value = BannerSnapshot(true, rows, mutable.value.revision + 1, key)
+    }
     private val base get() = BuildConfig.COURSE_API_BASE.trimEnd('/')
     private fun root(context: Context) = File(context.applicationContext.cacheDir, "scratch-home-banners")
     private fun imageFile(context: Context, banner: HomeBanner) = File(root(context), "${banner.id}-${banner.hash}.img")
@@ -42,20 +68,34 @@ internal object HomeBannerCache {
         started = true
         val app = context.applicationContext
         scope.launch {
-            lock.withLock {
-                val rows = runCatching { parse(AtomicFile(File(root(app), "manifest.json")).openRead().use { bounded(it, 512 * 1024) }) }
-                    .getOrDefault(emptyList())
-                mutable.value = BannerSnapshot(true, rows, 1)
+            val initial = audience(app)
+            activeAudienceKey = initial.key
+            val rows = runCatching {
+                val bytes = AtomicFile(File(root(app), "manifest.json")).openRead().use { bounded(it, 512 * 1024) }
+                require(JSONObject(String(bytes, Charsets.UTF_8)).optString("_audience") == initial.key)
+                parse(bytes)
+            }.getOrDefault(emptyList())
+            if (audience(app).key == initial.key) publish(initial.key, rows)
+            // Observe local account/purchase changes, without polling or starting registration.
+            LearningIdentity.get(app).changes.map { audience(app) }.distinctUntilChangedBy { it.key }.collect { current ->
+                activate(current.key)
+                scope.launch { refresh(app) }
             }
-            refresh(app)
         }
     }
 
-    suspend fun select(context: Context): BannerSelection? = withContext(Dispatchers.IO) { choose(context, mutable.value.banners) }
+    suspend fun select(context: Context): BannerSelection? = withContext(Dispatchers.IO) {
+        val current = audience(context)
+        val snapshot = mutable.value
+        if (snapshot.audienceKey != current.key) null else {
+            val selected = choose(context, snapshot.banners)
+            if (activeAudienceKey == current.key && audience(context).key == current.key) selected else null
+        }
+    }
 
     suspend fun clear(context: Context) = lock.withLock {
         root(context).listFiles()?.filter { it.isFile }?.forEach { check(it.delete()) }
-        mutable.value = BannerSnapshot(true, emptyList(), mutable.value.revision + 1)
+        publish(activeAudienceKey, emptyList())
         lastAttempt = 0L
     }
 
@@ -77,23 +117,30 @@ internal object HomeBannerCache {
     }
 
     suspend fun refresh(context: Context) = withContext(Dispatchers.IO) {
+        val current = audience(context)
+        activate(current.key)
         lock.withLock {
             val now = android.os.SystemClock.elapsedRealtime()
-            if (lastAttempt != 0L && now - lastAttempt < 60_000) return@withLock
+            if (activeAudienceKey != current.key || audience(context).key != current.key) return@withLock
+            if (lastAttemptKey == current.key && lastAttempt != 0L && now - lastAttempt < 60_000) return@withLock
             lastAttempt = now
+            lastAttemptKey = current.key
             try {
-                val bytes = get("$base/home-banners", 512 * 1024, "application/json") ?: return@withLock
+                val bytes = get("$base/home-banners", 512 * 1024, "application/json", current.secret) ?: return@withLock
                 val rows = parse(bytes) // Only a complete valid snapshot may evict removed banners.
+                if (audience(context).key != current.key) return@withLock
                 val directory = root(context)
                 check(directory.isDirectory || directory.mkdirs())
-                write(File(directory, "manifest.json"), bytes)
+                val cached = JSONObject(String(bytes, Charsets.UTF_8)).put("_audience", current.key).toString().toByteArray(Charsets.UTF_8)
+                write(File(directory, "manifest.json"), cached)
                 val keep = rows.map { imageFile(context, it).name }.toSet()
                 directory.listFiles()?.filter { it.name.endsWith(".img") && it.name !in keep }?.forEach { it.delete() }
                 // Apply deletion/video removal before any potentially slow image downloads.
-                mutable.value = BannerSnapshot(true, rows, mutable.value.revision + 1)
+                publish(current.key, rows)
                 val downloadStarted = android.os.SystemClock.elapsedRealtime()
                 var used = 0L
                 for (banner in rows.shuffled().take(60)) {
+                    if (activeAudienceKey != current.key) break
                     used += banner.bytes
                     if (used > MAX_CACHE) break
                     if (android.os.SystemClock.elapsedRealtime() - downloadStarted > 45_000) break
@@ -143,11 +190,16 @@ internal object HomeBannerCache {
         CoursePolicy.uuid(uri.path.removePrefix(prefix)); true
     }.getOrDefault(false)
 
-    private fun get(url: String, limit: Int, mimePrefix: String): ByteArray? {
+    private fun get(url: String, limit: Int, mimePrefix: String, accountSecret: String? = null): ByteArray? {
         val connection = URL(url).openConnection() as HttpsURLConnection
         try {
             connection.connectTimeout = 4000; connection.readTimeout = 8000
             connection.instanceFollowRedirects = false
+            // Credentials only to the API's fixed manifest URL, never to public media/CDN URLs.
+            if (accountSecret != null && url == "$base/home-banners") {
+                connection.setRequestProperty("X-Scratch-Account", accountSecret)
+                connection.setRequestProperty("X-Scratch-Market", BuildConfig.BILLING_PROVIDER)
+            }
             if (connection.responseCode != 200 || !connection.contentType.orEmpty().startsWith(mimePrefix)) return null
             if (connection.contentLengthLong > limit) return null
             return connection.inputStream.use { bounded(it, limit) }

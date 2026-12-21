@@ -48,8 +48,9 @@ internal fun HomeBannerHeader(default: Painter, modifier: Modifier, onOpenCourse
     var resolved by remember { mutableStateOf(false) }
     var video by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { HomeBannerCache.warm(context) }
-    LaunchedEffect(snapshot.initialized) {
-        if (snapshot.initialized && !resolved) {
+    LaunchedEffect(snapshot.initialized, snapshot.audienceKey) {
+        if (snapshot.initialized) {
+            video = null
             selection = HomeBannerCache.select(context)
             resolved = true
         }
